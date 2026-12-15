@@ -137,6 +137,11 @@ jobs:
       run: make setup
     - name: Build Docker image
       run: make docker_build
+    - name: Report image vulnerabilities
+      uses: neuro-inc/reuse/.github/actions/trivy-image-scan@master
+      with:
+        image: platformserviceaccountsapi:latest
+        artifact-name: trivy-platform-service-accounts-api
     - name: Upload image artifact
       uses: neuro-inc/upload-image-action@v24.4.0
       with:
