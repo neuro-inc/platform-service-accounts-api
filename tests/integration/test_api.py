@@ -1,6 +1,6 @@
 import base64
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -656,3 +656,264 @@ class TestApi:
             headers=regular_user.headers,
         ) as resp:
             assert resp.status == HTTPNoContent.status_code, await resp.text()
+
+
+class TestAuthorization:
+    defaults = {
+        "default_cluster": "cluster-a",
+        "default_org": "org-a",
+        "default_project": "project-a",
+    }
+
+    @pytest.fixture
+    async def other_user(
+        self, regular_user_factory: Callable[[], Awaitable[_User]]
+    ) -> _User:
+        return await regular_user_factory()
+
+    @pytest.fixture
+    def create_account(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+    ) -> Callable[..., Awaitable[str]]:
+        async def create(user: _User, name: str) -> str:
+            async with client.post(
+                service_accounts_api.accounts_url,
+                headers=user.headers,
+                json=self.defaults | {"name": name},
+            ) as resp:
+                assert resp.status == HTTPCreated.status_code, await resp.text()
+                payload = await resp.json()
+                assert payload["owner"] == user.name
+                return payload["id"]
+
+        return create
+
+    @pytest.mark.parametrize("path", ["/ping", "/api/v1/ping"])
+    async def test_public_ping(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        path: str,
+    ) -> None:
+        async with client.get(service_accounts_api.server_base_url + path) as resp:
+            assert resp.status == HTTPOk.status_code
+            assert await resp.text() == "Pong"
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "/secured-ping"),
+            ("HEAD", "/secured-ping"),
+            ("GET", "/service_accounts"),
+            ("HEAD", "/service_accounts"),
+            ("POST", "/service_accounts"),
+            ("GET", "/service_accounts/{id}"),
+            ("HEAD", "/service_accounts/{id}"),
+            ("DELETE", "/service_accounts/{id}"),
+        ],
+    )
+    async def test_requires_credentials(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        create_account: Callable[..., Awaitable[str]],
+        method: str,
+        path: str,
+    ) -> None:
+        account = await create_account(regular_user, "private")
+        async with client.request(
+            method,
+            service_accounts_api.api_v1_endpoint + path.format(id=account),
+            json=self.defaults if method == "POST" else None,
+        ) as resp:
+            assert resp.status == HTTPUnauthorized.status_code
+        async with client.get(
+            service_accounts_api.account_url(account), headers=regular_user.headers
+        ) as resp:
+            assert resp.status == HTTPOk.status_code
+
+    @pytest.mark.parametrize("method", ["GET", "HEAD", "DELETE"])
+    async def test_foreign_account_by_id(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        other_user: _User,
+        create_account: Callable[..., Awaitable[str]],
+        method: str,
+    ) -> None:
+        local = await create_account(regular_user, "local")
+        foreign = await create_account(other_user, "private")
+        async with client.request(
+            method,
+            service_accounts_api.account_url(foreign),
+            headers=regular_user.headers,
+            params={"owner": other_user.name, "id": local},
+        ) as resp:
+            assert resp.status == HTTPNotFound.status_code
+        async with client.get(
+            service_accounts_api.account_url(foreign), headers=other_user.headers
+        ) as resp:
+            assert resp.status == HTTPOk.status_code
+            assert (await resp.json())["id"] == foreign
+
+    @pytest.mark.parametrize("method", ["GET", "DELETE"])
+    async def test_query_does_not_select_account(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        other_user: _User,
+        create_account: Callable[..., Awaitable[str]],
+        method: str,
+    ) -> None:
+        foreign = await create_account(other_user, "private")
+        local = await create_account(regular_user, "local")
+        async with client.request(
+            method,
+            service_accounts_api.account_url(local),
+            headers=regular_user.headers,
+            params={"id": foreign, "owner": other_user.name},
+        ) as resp:
+            if method == "GET":
+                assert resp.status == HTTPOk.status_code
+                assert (await resp.json())["id"] == local
+            else:
+                assert resp.status == HTTPNoContent.status_code
+        async with client.get(
+            service_accounts_api.account_url(foreign), headers=other_user.headers
+        ) as resp:
+            assert resp.status == HTTPOk.status_code
+        if method == "DELETE":
+            async with client.get(
+                service_accounts_api.account_url(local), headers=regular_user.headers
+            ) as resp:
+                assert resp.status == HTTPNotFound.status_code
+
+    @pytest.mark.parametrize("method", ["GET", "DELETE"])
+    async def test_name_lookup_is_caller_scoped(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        other_user: _User,
+        create_account: Callable[..., Awaitable[str]],
+        method: str,
+    ) -> None:
+        foreign = await create_account(other_user, "shared")
+        local = await create_account(regular_user, "shared")
+        async with client.request(
+            method,
+            service_accounts_api.account_url("shared"),
+            headers=regular_user.headers,
+        ) as resp:
+            if method == "GET":
+                assert resp.status == HTTPOk.status_code
+                assert (await resp.json())["id"] == local
+            else:
+                assert resp.status == HTTPNoContent.status_code
+        async with client.get(
+            service_accounts_api.account_url(foreign), headers=other_user.headers
+        ) as resp:
+            assert resp.status == HTTPOk.status_code
+            assert (await resp.json())["id"] == foreign
+        if method == "DELETE":
+            async with client.get(
+                service_accounts_api.account_url(local), headers=regular_user.headers
+            ) as resp:
+                assert resp.status == HTTPNotFound.status_code
+
+    @pytest.mark.parametrize("accept", ["application/json", "application/x-ndjson"])
+    async def test_list_owner_only(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        other_user: _User,
+        create_account: Callable[..., Awaitable[str]],
+        accept: str,
+    ) -> None:
+        await create_account(other_user, "shared")
+        local = await create_account(regular_user, "shared")
+        async with client.get(
+            service_accounts_api.accounts_url,
+            headers=regular_user.headers | {"Accept": accept},
+            params={"owner": other_user.name},
+        ) as resp:
+            assert resp.status == HTTPOk.status_code
+            assert resp.content_type == accept
+            if accept == "application/x-ndjson":
+                rows = [json.loads(line) async for line in resp.content]
+            else:
+                rows = await resp.json()
+            assert [row["id"] for row in rows] == [local]
+            assert rows[0]["owner"] == regular_user.name
+            assert "token" not in rows[0]
+
+    @pytest.mark.parametrize("field", ["owner", "role", "id"])
+    async def test_create_rejects_identity_fields(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        other_user: _User,
+        field: str,
+    ) -> None:
+        async with client.post(
+            service_accounts_api.accounts_url,
+            headers=regular_user.headers,
+            json=self.defaults | {field: other_user.name},
+        ) as resp:
+            assert resp.status == HTTPBadRequest.status_code
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            ".",
+            "..",
+            "../private",
+            "a//private",
+            "/private",
+            "a%2Fprivate",
+            "a%5Cprivate",
+            "",
+        ],
+    )
+    async def test_create_rejects_paths(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        name: str,
+    ) -> None:
+        async with client.post(
+            service_accounts_api.accounts_url,
+            headers=regular_user.headers,
+            json=self.defaults | {"name": name},
+        ) as resp:
+            assert resp.status == HTTPBadRequest.status_code
+            assert "Invalid service account name" in (await resp.json())["error"]
+
+    async def test_create_ignores_query_identity(
+        self,
+        client: aiohttp.ClientSession,
+        service_accounts_api: ServiceAccountsApiEndpoints,
+        regular_user: _User,
+        other_user: _User,
+        create_account: Callable[..., Awaitable[str]],
+    ) -> None:
+        foreign = await create_account(other_user, "private")
+        async with client.post(
+            service_accounts_api.accounts_url,
+            headers=regular_user.headers,
+            params={"owner": other_user.name, "id": foreign},
+            json=self.defaults | {"name": "local"},
+        ) as resp:
+            assert resp.status == HTTPCreated.status_code
+            account = await resp.json()
+            assert account["id"] != foreign
+            assert account["owner"] == regular_user.name
+            assert account["role"] == f"{regular_user.name}/service-accounts/local"
