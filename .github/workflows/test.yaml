@@ -12,7 +12,7 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha }}
         fetch-depth: 0
     - name: Set up Python and Poetry
-      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.1
+      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.2
       with:
         poetry-version: '2.2.1'
     - name: Install dependencies
@@ -32,7 +32,7 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha }}
         fetch-depth: 0
     - name: Set up Python and Poetry
-      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.1
+      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.2
       with:
         poetry-version: '2.2.1'
     - name: Install dependencies
@@ -54,7 +54,7 @@ jobs:
     - name: Checkout commit
       uses: actions/checkout@v7
     - name: Set up Python and Poetry
-      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.1
+      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.2
       with:
         poetry-version: '2.2.1'
     - name: Install dependencies
@@ -82,7 +82,7 @@ jobs:
     - name: Checkout commit
       uses: actions/checkout@v7
     - name: Set up Python and Poetry
-      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.1
+      uses: neuro-inc/reuse/.github/actions/setup-python-poetry@v26.12.2
       with:
         poetry-version: '2.2.1'
     - name: Install dependencies
