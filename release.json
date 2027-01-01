@@ -1,0 +1,10 @@
+{
+  "source_revision": "bb1675154292b0e3659b9d4ad6eeee50f91f5a10",
+  "chart_version": "27.1.0-dev.53167332071",
+  "charts": [
+    {
+      "name": "platform-service-accounts",
+      "sha256": "fb5ea14515d7e0f353bf4a742569dee2b5f5069b044c144f60a0bcad91184ca0"
+    }
+  ]
+}
